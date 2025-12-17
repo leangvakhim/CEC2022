@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CEC 2022 Benchmark Visualizer</title>
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Plotly.js -->
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+
+        .sidebar-item.active {
+            background-color: #3b82f6;
+            color: white;
+        }
+
+        .plot-container {
+            width: 100%;
+            height: 100%;
+            min-height: 500px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // --- Mathematical Function Definitions (Base Versions) ---
+
+        // Helper: Create meshgrid
+        const createMesh = (range, step) => {
+            const vals = [];
+            for (let i = range[0]; i <= range[1]; i += step) {
+                vals.push(i);
+            }
+            return vals;
+        };
+
+        // F1: Zakharov
+        const zakharov = (x, y) => {
+            const sum1 = x * x + y * y;
+            const sum2 = 0.5 * x + 0.5 * y;
+            return sum1 + Math.pow(sum2, 2) + Math.pow(sum2, 4);
+        };
+
+        // F2: Rosenbrock
+        const rosenbrock = (x, y) => {
+            return 100 * Math.pow(y - x * x, 2) + Math.pow(1 - x, 2);
+        };
+
+        // F3: Schaffer f6
+        const schafferF6 = (x, y) => {
+            const sumSq = x * x + y * y;
+            const num = Math.pow(Math.sin(Math.sqrt(sumSq)), 2) - 0.5;
+            const den = Math.pow(1 + 0.001 * sumSq, 2);
+            return 0.5 + num / den;
+        };
+
+        // F4: Rastrigin (Base for Non-Continuous)
+        const rastrigin = (x, y) => {
+            const A = 10;
+            return 2 * A + (x * x - A * Math.cos(2 * Math.PI * x)) + (y * y - A * Math.cos(2 * Math.PI * y));
+        };
+
+        // F5: Levy
+        const levy = (x, y) => {
+            const w1 = 1 + (x - 1) / 4;
+            const w2 = 1 + (y - 1) / 4;
+
+            const term1 = Math.pow(Math.sin(Math.PI * w1), 2);
+            const term2 = Math.pow(w1 - 1, 2) * (1 + 10 * Math.pow(Math.sin(Math.PI * w1 + 1), 2));
+            const term3 = Math.pow(w2 - 1, 2) * (1 + Math.pow(Math.sin(2 * Math.PI * w2), 2));
+
+            return term1 + term2 + term3;
+        };
+
+        // Conceptual Generators for Hybrid/Composition
+        // Real implementations require large external data matrices (M1, M2, shifts, biases)
+
+        // Mock Hybrid: Left side is Rastrigin, Right side is Sphere
+        const hybridMock = (x, y) => {
+            if (x < 0) return rastrigin(x, y); // Rugged
+            return x * x + y * y; // Smooth
+        };
+
+        // Mock Composition: Mixture of Rosenbrock and Rastrigin
+        const compositionMock = (x, y) => {
+            // Weight based on distance from (-5, -5) and (5, 5)
+            const d1 = Math.sqrt(Math.pow(x + 5, 2) + Math.pow(y + 5, 2));
+            const d2 = Math.sqrt(Math.pow(x - 5, 2) + Math.pow(y - 5, 2));
+
+            // Simple blending
+            const w1 = Math.exp(-d1 / 5);
+            const w2 = Math.exp(-d2 / 5);
+
+            // Normalize weights roughly
+            const sumW = w1 + w2 + 0.001;
+
+            return (w1 * rosenbrock(x / 2, y / 2) + w2 * rastrigin(x, y)) / sumW;
+        };
+
+        // --- Data Definitions ---
+
+        const functions = [
+            {
+                id: "F1",
+                name: "Zakharov Function",
+                fullname: "Shifted & Rotated Zakharov Function",
+                type: "Unimodal",
+                desc: "A smooth, bowl-shaped function with no local minima. It has a plateau area where the gradient is very small, making convergence slow for gradient-based methods.",
+                range: [-10, 10],
+                fn: zakharov
+            },
+            {
+                id: "F2",
+                name: "Rosenbrock Function",
+                fullname: "Shifted & Rotated Rosenbrock Function",
+                type: "Unimodal",
+                desc: "Also known as the 'Banana Function'. The global minimum lies inside a long, narrow, parabolic valley. Finding the valley is trivial, but converging to the global minimum is difficult.",
+                range: [-2, 2],
+                fn: rosenbrock
+            },
+            {
+                id: "F3",
+                name: "Schaffer's f6 Function",
+                fullname: "Shifted & Rotated Expanded Schaffer's f6",
+                type: "Multimodal",
+                desc: "Highly multimodal with modulation. It consists of concentric barriers (ripples) around the global optimum, making it easy for algorithms to get trapped in local ring-like optima.",
+                range: [-10, 10],
+                fn: schafferF6
+            },
+            {
+                id: "F4",
+                name: "Rastrigin Function",
+                fullname: "Shifted & Rotated Non-Continuous Rastrigin",
+                type: "Multimodal",
+                desc: "A highly rugged landscape with regularly distributed local minima. It tests an algorithm's ability to maintain population diversity and avoid premature convergence.",
+                range: [-5.12, 5.12],
+                fn: rastrigin
+            },
+            {
+                id: "F5",
+                name: "Levy Function",
+                fullname: "Shifted & Rotated Levy Function",
+                type: "Multimodal",
+                desc: "Contains many local minima and is used to test the limit of optimization algorithms. The function values scale steeply in the corners.",
+                range: [-10, 10],
+                fn: levy
+            },
+            {
+                id: "F6",
+                name: "Hybrid Function 1",
+                fullname: "Hybrid Function 1 (Schwefel + Rastrigin + Elliptic)",
+                type: "Hybrid",
+                desc: "Constructed by dividing variables into sub-components. E.g., dimensions 1-3 use Schwefel, 4-6 use Rastrigin. This creates a landscape with different 'textures' in different projection planes. (Visualized conceptually)",
+                range: [-10, 10],
+                fn: hybridMock
+            },
+            {
+                id: "F7",
+                name: "Hybrid Function 2",
+                fullname: "Hybrid Function 2",
+                type: "Hybrid",
+                desc: "A mix of HGBat, Rastrigin, and Modified Schwefel functions. Tests the algorithm's ability to adapt to varying landscape properties simultaneously.",
+                range: [-10, 10],
+                fn: hybridMock
+            },
+            {
+                id: "F8",
+                name: "Hybrid Function 3",
+                fullname: "Hybrid Function 3",
+                type: "Hybrid",
+                desc: "Combines Katsuura, HappyCat, Expanded Griewank, and others. Extremely difficult due to conflicting properties of sub-functions.",
+                range: [-10, 10],
+                fn: hybridMock
+            },
+            {
+                id: "F9",
+                name: "Composition Function 1",
+                fullname: "Composition Function 1",
+                type: "Composition",
+                desc: "Merges multiple basic functions (Rotated Rosenbrock, High Conditioned Elliptic, etc.) using weight functions. The landscape has multiple 'funnels' with different shapes.",
+                range: [-10, 10],
+                fn: compositionMock
+            },
+            {
+                id: "F10",
+                name: "Composition Function 2",
+                fullname: "Composition Function 2",
+                type: "Composition",
+                desc: "A composition of Rastrigin, Griewank, and Schwefel. Different regions of the search space exhibit completely different local behaviors.",
+                range: [-10, 10],
+                fn: compositionMock
+            },
+            {
+                id: "F11",
+                name: "Composition Function 3",
+                fullname: "Composition Function 3",
+                type: "Composition",
+                desc: "Composition of Expanded Schaffer, HGBat, and Rosenbrock. The global optimum is hidden within one of the composite basins.",
+                range: [-10, 10],
+                fn: compositionMock
+            },
+            {
+                id: "F12",
+                name: "Composition Function 4",
+                fullname: "Composition Function 4",
+                type: "Composition",
+                desc: "The most complex function in the suite. Fuses HGBat, Rastrigin, and others with high rotation and shift, creating a deceptive global structure.",
+                range: [-10, 10],
+                fn: compositionMock
+            },
+        ];
+
+        // --- Components ---
+
+        const Sidebar = ({ selected, onSelect }) => {
+            return (
+                <div className="w-full md:w-80 bg-white border-r border-gray-200 flex flex-col h-full overflow-y-auto">
+                    <div className="p-6 border-b border-gray-200">
+                        <h1 className="text-xl font-bold text-gray-800">CEC 2022</h1>
+                        <p className="text-sm text-gray-500">Benchmark Visualizer</p>
+                    </div>
+                    <div className="flex-1 py-4">
+                        {functions.map(f => (
+                            <button
+                                key={f.id}
+                                onClick={() => onSelect(f)}
+                                className={`w-full text-left px-6 py-3 flex items-center justify-between transition-colors ${selected.id === f.id
+                                    ? 'bg-blue-50 border-r-4 border-blue-500'
+                                    : 'hover:bg-gray-50'
+                                    }`}
+                            >
+                                <div>
+                                    <span className="font-semibold block text-sm text-gray-700">{f.id}</span>
+                                    <span className="text-xs text-gray-500 truncate block w-48">{f.name}</span>
+                                </div>
+                                <span className={`text-[10px] uppercase font-bold px-2 py-1 rounded ${f.type === 'Unimodal' ? 'bg-green-100 text-green-700' :
+                                    f.type === 'Multimodal' ? 'bg-purple-100 text-purple-700' :
+                                        f.type === 'Hybrid' ? 'bg-orange-100 text-orange-700' :
+                                            'bg-red-100 text-red-700'
+                                    }`}>
+                                    {f.type.charAt(0)}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        const PlotViewer = ({ func }) => {
+            const plotDiv = useRef(null);
+
+            useEffect(() => {
+                if (!func) return;
+
+                // Generate Data
+                const step = (func.range[1] - func.range[0]) / 50; // 50x50 grid
+                const xVals = createMesh(func.range, step);
+                const yVals = createMesh(func.range, step);
+
+                const zVals = [];
+                for (let i = 0; i < yVals.length; i++) {
+                    const row = [];
+                    for (let j = 0; j < xVals.length; j++) {
+                        row.push(func.fn(xVals[j], yVals[i]));
+                    }
+                    zVals.push(row);
+                }
+
+                const data = [{
+                    z: zVals,
+                    x: xVals,
+                    y: yVals,
+                    type: 'surface',
+                    colorscale: 'Viridis',
+                    contours: {
+                        z: { show: true, usecolormap: true, highlightcolor: "#42f462", project: { z: true } }
+                    }
+                }];
+
+                const layout = {
+                    title: { text: func.name, font: { size: 24 } },
+                    autosize: true,
+                    scene: {
+                        xaxis: { title: 'X' },
+                        yaxis: { title: 'Y' },
+                        zaxis: { title: 'Fitness' },
+                        camera: {
+                            eye: { x: 1.5, y: 1.5, z: 1.2 }
+                        }
+                    },
+                    margin: { l: 0, r: 0, b: 0, t: 50 },
+                    paper_bgcolor: 'rgba(0,0,0,0)',
+                };
+
+                const config = { responsive: true };
+
+                Plotly.newPlot(plotDiv.current, data, layout, config);
+
+            }, [func]);
+
+            return (
+                <div className="flex flex-col h-full bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                    <div className="p-6 border-b border-gray-100 bg-gray-50">
+                        <div className="flex items-center justify-between mb-2">
+                            <h2 className="text-2xl font-bold text-gray-800">{func.id}: {func.fullname}</h2>
+                            <span className="px-3 py-1 bg-white border border-gray-200 rounded-full text-sm font-medium text-gray-600 shadow-sm">
+                                {func.type}
+                            </span>
+                        </div>
+                        <p className="text-gray-600 leading-relaxed max-w-3xl">
+                            {func.desc}
+                        </p>
+                        {(func.type === 'Hybrid' || func.type === 'Composition') && (
+                            <p className="mt-2 text-xs text-amber-600 font-medium">
+                                * Note: This visualization is a conceptual representation. The actual CEC 2022 function relies on high-dimensional shift matrices not loadable in this browser demo.
+                            </p>
+                        )}
+                    </div>
+                    <div className="flex-1 relative bg-white">
+                        <div ref={plotDiv} className="plot-container absolute inset-0" />
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [selectedFunc, setSelectedFunc] = useState(functions[0]);
+
+            return (
+                <div className="flex flex-col md:flex-row h-screen w-full overflow-hidden">
+                    <Sidebar selected={selectedFunc} onSelect={setSelectedFunc} />
+                    <main className="flex-1 p-4 md:p-6 h-full overflow-hidden flex flex-col">
+                        <PlotViewer func={selectedFunc} />
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+
+</html>
